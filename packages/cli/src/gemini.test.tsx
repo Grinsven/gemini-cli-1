@@ -18,7 +18,10 @@ import {
   setupUnhandledRejectionHandler,
   validateDnsResolutionOrder,
   startInteractiveUI,
+  getNodeMemoryArgs,
 } from './gemini.js';
+import os from 'node:os';
+import v8 from 'node:v8';
 import { type LoadedSettings } from './config/settings.js';
 import { appEvents, AppEvent } from './utils/events.js';
 import {
@@ -336,6 +339,59 @@ describe('gemini.tsx main function', () => {
 
     // Avoid the process.exit error from being thrown.
     processExitSpy.mockRestore();
+  });
+});
+
+describe('getNodeMemoryArgs', () => {
+  let osTotalMemSpy: MockInstance;
+  let v8GetHeapStatisticsSpy: MockInstance;
+
+  beforeEach(() => {
+    osTotalMemSpy = vi.spyOn(os, 'totalmem');
+    v8GetHeapStatisticsSpy = vi.spyOn(v8, 'getHeapStatistics');
+    delete process.env['GEMINI_CLI_NO_RELAUNCH'];
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('should return empty array if GEMINI_CLI_NO_RELAUNCH is set', () => {
+    process.env['GEMINI_CLI_NO_RELAUNCH'] = 'true';
+    expect(getNodeMemoryArgs(false)).toEqual([]);
+  });
+
+  it('should return empty array if current heap limit is sufficient', () => {
+    osTotalMemSpy.mockReturnValue(16 * 1024 * 1024 * 1024); // 16GB
+    v8GetHeapStatisticsSpy.mockReturnValue({
+      heap_size_limit: 8 * 1024 * 1024 * 1024, // 8GB
+    });
+    // Target is 50% of 16GB = 8GB. Current is 8GB. No relaunch needed.
+    expect(getNodeMemoryArgs(false)).toEqual([]);
+  });
+
+  it('should return memory args if current heap limit is insufficient', () => {
+    osTotalMemSpy.mockReturnValue(16 * 1024 * 1024 * 1024); // 16GB
+    v8GetHeapStatisticsSpy.mockReturnValue({
+      heap_size_limit: 4 * 1024 * 1024 * 1024, // 4GB
+    });
+    // Target is 50% of 16GB = 8GB. Current is 4GB. Relaunch needed.
+    expect(getNodeMemoryArgs(false)).toEqual(['--max-old-space-size=8192']);
+  });
+
+  it('should log debug info when isDebugMode is true', () => {
+    const debugSpy = vi.spyOn(debugLogger, 'debug');
+    osTotalMemSpy.mockReturnValue(16 * 1024 * 1024 * 1024);
+    v8GetHeapStatisticsSpy.mockReturnValue({
+      heap_size_limit: 4 * 1024 * 1024 * 1024,
+    });
+    getNodeMemoryArgs(true);
+    expect(debugSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Current heap size'),
+    );
+    expect(debugSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Need to relaunch with more memory'),
+    );
   });
 });
 
